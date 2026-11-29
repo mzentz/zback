@@ -1,0 +1,12 @@
+version: "3"
+
+tasks:
+  dev-up:
+    desc: Build and start ZBack with the local Azurite emulator
+    cmds:
+      - docker compose up --build --detach
+
+  dev-down:
+    desc: Stop the local ZBack and Azurite containers
+    cmds:
+      - docker compose down

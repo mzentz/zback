@@ -1,0 +1,37 @@
+
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZBack.Core", "ZBack.Core\ZBack.Core.csproj", "{F99DA68B-30F0-4E59-9AB7-36DF4642924F}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZBack.Console", "ZBack.Console\ZBack.Console.csproj", "{722B5809-138E-41CE-9D58-3574FD1DBAFF}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZBack.WindowsService", "ZBack.WindowsService\ZBack.WindowsService.csproj", "{CEF4265A-F7F2-40DF-B471-1781460E7061}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZBack.Web", "ZBack.Web\ZBack.Web.csproj", "{7EE744F5-4DCB-4C41-AB71-4DB174623A73}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{F99DA68B-30F0-4E59-9AB7-36DF4642924F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F99DA68B-30F0-4E59-9AB7-36DF4642924F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F99DA68B-30F0-4E59-9AB7-36DF4642924F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F99DA68B-30F0-4E59-9AB7-36DF4642924F}.Release|Any CPU.Build.0 = Release|Any CPU
+		{722B5809-138E-41CE-9D58-3574FD1DBAFF}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{722B5809-138E-41CE-9D58-3574FD1DBAFF}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{722B5809-138E-41CE-9D58-3574FD1DBAFF}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{722B5809-138E-41CE-9D58-3574FD1DBAFF}.Release|Any CPU.Build.0 = Release|Any CPU
+		{CEF4265A-F7F2-40DF-B471-1781460E7061}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{CEF4265A-F7F2-40DF-B471-1781460E7061}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{CEF4265A-F7F2-40DF-B471-1781460E7061}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{CEF4265A-F7F2-40DF-B471-1781460E7061}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7EE744F5-4DCB-4C41-AB71-4DB174623A73}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7EE744F5-4DCB-4C41-AB71-4DB174623A73}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7EE744F5-4DCB-4C41-AB71-4DB174623A73}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7EE744F5-4DCB-4C41-AB71-4DB174623A73}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

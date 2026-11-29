@@ -1,0 +1,23 @@
+services:
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:3.35.0
+    command: azurite-blob --blobHost 0.0.0.0 --blobPort 10000 --location /data --debug /data/debug.log --skipApiVersionCheck
+    ports:
+      - "10010:10000"
+    volumes:
+      - azurite-data:/data
+
+  zback:
+    build:
+      context: .
+    depends_on:
+      - azurite
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5189:5080"
+    volumes:
+      - ./dev/backup-source:/backup-source
+      - ./dev/settings.docker.yml:/app/settings.yml:ro
+
+volumes:
+  azurite-data:

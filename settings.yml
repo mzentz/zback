@@ -1,0 +1,27 @@
+# Set ZBACK_STORAGE_CONNECTION_STRING in the Windows Service account's environment.
+# Alternatively set storage.connectionString here, but never commit that secret.
+storage:
+  connectionStringEnvironmentVariable: ZBACK_STORAGE_CONNECTION_STRING
+  container: family-backup
+  accessTier: Cold
+globalExclude:
+  - "*.tmp"
+  - "Thumbs.db"
+  - "desktop.ini"
+sources:
+  - path: "D:\\Videos"
+    recursive: true
+    exclude:
+      - "*.bak"
+  - path: "D:\\Pictures"
+    recursive: true
+retention:
+  deletedAndPreviousVersionDays: 365
+  massDeletionThresholdPercent: 25
+  massDeletionMinimumFiles: 10
+schedule:
+  dailyTimeLocal: "02:00"
+web:
+  enabled: true
+  urls:
+    - "http://127.0.0.1:5080"

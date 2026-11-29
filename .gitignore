@@ -55,3 +55,7 @@ CodeCoverage/
 *.VisualState.xml
 TestResult.xml
 nunit-*.xml
+
+# Local ZBack development settings and mounted test data
+*.local.yml
+dev/
