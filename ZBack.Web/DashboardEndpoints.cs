@@ -251,7 +251,7 @@ public static class DashboardEndpoints
             foreach (var manifest in selectedRoots)
             {
                 var folderName = RestoreFolderName(manifest);
-                var result = await restorer.RestoreAsync(settings, manifest, null, Path.Combine(fullTarget, folderName), false, cancellationToken);
+                var result = await restorer.RestoreAsync(settings, manifest, null, Path.Combine(fullTarget, folderName), false, false, cancellationToken);
                 restored += result.RestoredFiles;
                 skipped += result.SkippedExistingFiles;
             }
@@ -320,9 +320,12 @@ public static class DashboardEndpoints
                 return Results.NotFound();
             }
 
-            var result = await restorer.RestoreAsync(settings, manifest, path, targetRoot, includeDeletedEntries, cancellationToken);
+            var restoringToOriginalSource = PathsEqual(targetRoot, manifest.SourcePath);
+            var result = await restorer.RestoreAsync(settings, manifest, path, targetRoot, includeDeletedEntries, restoringToOriginalSource, cancellationToken);
             await inventory.RefreshAsync(settings, cancellationToken);
-            var resultMessage = $"Restored {result.RestoredFiles} file(s); skipped {result.SkippedExistingFiles} existing file(s).";
+            var resultMessage = restoringToOriginalSource
+                ? $"Restored {result.RestoredFiles} file(s); skipped {result.SkippedExistingFiles} existing file(s); reactivated {result.ReactivatedEntries} backup item(s)."
+                : $"Restored {result.RestoredFiles} file(s); skipped {result.SkippedExistingFiles} existing file(s). The original backup remains marked deleted because this was restored to a different folder.";
             var destination = $"/roots/{Uri.EscapeDataString(rootId)}?path={Uri.EscapeDataString(NormalizePath(path))}&message={Uri.EscapeDataString(resultMessage)}";
             return Results.Redirect(destination);
         });
@@ -558,6 +561,9 @@ public static class DashboardEndpoints
         .Replace('\\', '/')
         .Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
         .Where(segment => segment != "." && segment != ".."));
+
+    private static bool PathsEqual(string first, string second) =>
+        string.Equals(Path.GetFullPath(first).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), Path.GetFullPath(second).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), PathComparison);
 
     private static string Page(string title, string body) => $"<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title} | ZBack</title><style>body{{font-family:system-ui,sans-serif;margin:2rem;color:#1f2937}}nav{{margin-bottom:2rem}}nav a{{margin-right:1rem}}table{{border-collapse:collapse;width:100%;max-width:1100px}}th,td{{padding:.65rem;text-align:left;border-bottom:1px solid #d1d5db;vertical-align:top}}th{{background:#f3f4f6}}.crumbs{{font-size:.9rem}}.missing{{color:#b91c1c;font-weight:650}}.pending{{color:#a16207;font-weight:650}}.deleted{{color:#6d28d9;font-weight:650}}.success{{color:#166534;font-weight:650}}.restore{{display:flex;gap:.4rem;align-items:center}}.restore input{{min-width:12rem}}.inline{{display:inline-block;margin-right:.35rem}}.settings{{display:grid;gap:1rem;max-width:700px}}.settings label{{display:grid;gap:.35rem;font-weight:600}}.settings input,.settings textarea{{font:inherit;padding:.5rem}}.button,button{{display:inline-block;padding:.45rem .7rem}}.hint{{color:#4b5563}}.backup-now{{display:flex;align-items:center;gap:.6rem;margin:.8rem 0 1.2rem}}.backup-now progress{{width:12rem}}</style></head><body><nav><a href=\"/\">Folders</a><a href=\"/folders/add\">Add Backup Folder</a><a href=\"/folders/restore\">Restore Folder</a><a href=\"/history\">Backup log</a><a href=\"/settings\">Settings</a></nav>{body}</body></html>";
     private static string Encode(string value) => WebUtility.HtmlEncode(value);
