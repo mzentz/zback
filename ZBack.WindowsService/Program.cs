@@ -22,6 +22,8 @@ builder.Logging.AddSimpleConsole(options =>
 });
 builder.Services.AddSingleton<BackupInventory>();
 builder.Services.AddSingleton<BackupRestoreService>();
+builder.Services.AddSingleton<BackupRunCoordinator>();
+builder.Services.AddSingleton<IBackupRunCoordinator>(services => services.GetRequiredService<BackupRunCoordinator>());
 builder.Services.AddHostedService<ManifestStartupLoader>();
 builder.Services.AddHostedService<DailyBackupWorker>();
 

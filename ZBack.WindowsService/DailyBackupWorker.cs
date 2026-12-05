@@ -4,7 +4,7 @@ using ZBack.Core;
 
 namespace ZBack.WindowsService;
 
-public sealed class DailyBackupWorker(ILogger<DailyBackupWorker> logger, ILoggerFactory loggerFactory, BackupInventory inventory) : BackgroundService
+public sealed class DailyBackupWorker(ILogger<DailyBackupWorker> logger, BackupRunCoordinator coordinator) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -23,7 +23,7 @@ public sealed class DailyBackupWorker(ILogger<DailyBackupWorker> logger, ILogger
                 }
                 if (!firstRun || settings.Schedule.RunOnStartup)
                 {
-                    await RunBackupAsync(settings, stoppingToken);
+                    await coordinator.RunScheduledAsync(settings, stoppingToken);
                 }
 
                 firstRun = false;
@@ -48,15 +48,6 @@ public sealed class DailyBackupWorker(ILogger<DailyBackupWorker> logger, ILogger
                 await Task.Delay(TimeSpan.FromMinutes(5), stoppingToken);
             }
         }
-    }
-
-    private async Task RunBackupAsync(BackupSettings settings, CancellationToken stoppingToken)
-    {
-        var scanner = new FolderScanner(loggerFactory.CreateLogger<FolderScanner>());
-        var engine = new BackupEngine(scanner, loggerFactory.CreateLogger<BackupEngine>());
-        var summary = await engine.SyncAsync(settings, stoppingToken);
-        await inventory.RefreshAsync(settings, stoppingToken);
-        logger.LogInformation("Backup completed: {Roots} roots, {Uploads} new versions, {Deletions} deletions", summary.RootsProcessed, summary.UploadedFiles, summary.NewlyDeleted);
     }
 
     private static DateTimeOffset GetNextRun(string timeValue)

@@ -56,6 +56,8 @@ After installation, open the tray icon and choose **Open ZBack dashboard**. Use 
 
 The service downloads the catalog and every root manifest before its backup worker starts. The local-only dashboard at the first URL in `web.urls` (by default, http://127.0.0.1:5080) compares that inventory to the configured source roots. It lists backed-up roots and their active sizes, supports folder-by-folder navigation, flags unavailable roots and missing files/folders, and includes a backup-history tab. Successful backup runs are retained in manifests/history.json, newest first.
 
+Use **Backup now** on the Folders page to start an immediate asynchronous scan. The dashboard polls `GET /api/backup-status` every second while it runs; `POST /api/backup-now` starts it and returns `202 Accepted`. Scheduled and user-requested runs share one coordinator, so a second click (or a scheduled time reached during a manual run) never starts a competing backup.
+
 For a missing item, use its Restore form. The target defaults to the recorded source root; change it to a replacement drive or folder when recovering a failed drive. Restore recreates required directories, downloads the newest backed-up version, verifies its SHA-256 checksum, and never overwrites an existing local file. Deleted items remain visible and restoreable for the configured retention period.
 
 The web endpoint lives in the reusable ZBack.Web project, while ZBack.WindowsService only hosts it. A future Linux daemon can reference ZBack.Web and expose the same interface.

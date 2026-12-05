@@ -6,7 +6,10 @@ public sealed record SyncSummary(int RootsProcessed, int UploadedFiles, int Newl
 
 public sealed class BackupEngine(FolderScanner scanner, ILogger<BackupEngine> logger)
 {
-    public async Task<SyncSummary> SyncAsync(BackupSettings settings, CancellationToken cancellationToken)
+    public async Task<SyncSummary> SyncAsync(
+        BackupSettings settings,
+        CancellationToken cancellationToken,
+        IProgress<BackupSyncProgress>? progress = null)
     {
         SettingsLoader.EnsureBackupConfigured(settings);
         var startedUtc = DateTimeOffset.UtcNow;
@@ -25,8 +28,10 @@ public sealed class BackupEngine(FolderScanner scanner, ILogger<BackupEngine> lo
         var uploaded = 0;
         var deleted = 0;
 
-        foreach (var source in settings.Sources)
+        for (var sourceIndex = 0; sourceIndex < settings.Sources.Count; sourceIndex++)
         {
+            var source = settings.Sources[sourceIndex];
+            ReportProgress(progress, source.Path, sourceIndex, settings.Sources.Count, 0, "Preparing source");
             if (source.Paused)
             {
                 var sourcePath = Path.GetFullPath(source.Path);
@@ -48,10 +53,18 @@ public sealed class BackupEngine(FolderScanner scanner, ILogger<BackupEngine> lo
                 }
 
                 logger.LogInformation("Backup is paused for {SourcePath}", sourcePath);
+                ReportProgress(progress, source.Path, sourceIndex, settings.Sources.Count, 100, "Backup is paused");
                 continue;
             }
 
-            var result = await SyncRootAsync(source, settings, store, machineName, containerName, cancellationToken);
+            var result = await SyncRootAsync(
+                source,
+                settings,
+                store,
+                machineName,
+                containerName,
+                sourceProgress => ReportProgress(progress, source.Path, sourceIndex, settings.Sources.Count, sourceProgress.PercentComplete, sourceProgress.Phase),
+                cancellationToken);
             summaries.Add(result.Summary);
             uploaded += result.UploadedFiles;
             deleted += result.NewlyDeleted;
@@ -73,6 +86,7 @@ public sealed class BackupEngine(FolderScanner scanner, ILogger<BackupEngine> lo
         AzureBlobStore store,
         string machineName,
         string containerName,
+        Action<RootSyncProgress>? reportProgress,
         CancellationToken cancellationToken)
     {
         var sourcePath = Path.GetFullPath(source.Path);
@@ -81,6 +95,7 @@ public sealed class BackupEngine(FolderScanner scanner, ILogger<BackupEngine> lo
         var manifest = await store.GetJsonAsync<RootManifest>(manifestName, cancellationToken) ?? new RootManifest { RootId = rootId, SourcePath = sourcePath };
         manifest.SourcePath = sourcePath;
         RecordMachineIdentity(manifest, machineName, containerName);
+        reportProgress?.Invoke(new RootSyncProgress(0, "Scanning files"));
         var scan = await scanner.ScanAsync(source, settings.GlobalExclude, cancellationToken);
         if (!scan.Completed)
         {
@@ -99,6 +114,7 @@ public sealed class BackupEngine(FolderScanner scanner, ILogger<BackupEngine> lo
             settings.Retention.MassDeletionThresholdPercent,
             settings.Retention.MassDeletionMinimumFiles,
             sourcePath);
+        reportProgress?.Invoke(new RootSyncProgress(20, $"Comparing {scan.Files.Count:N0} file(s)"));
 
         var uploaded = 0;
         foreach (var directory in scan.Directories)
@@ -114,8 +130,9 @@ public sealed class BackupEngine(FolderScanner scanner, ILogger<BackupEngine> lo
             entry.LastWriteUtc = DateTimeOffset.UtcNow;
         }
 
-        foreach (var file in scan.Files)
+        for (var fileIndex = 0; fileIndex < scan.Files.Count; fileIndex++)
         {
+            var file = scan.Files[fileIndex];
             if (!manifest.Entries.TryGetValue(file.RelativePath, out var entry) || entry.Kind != "file")
             {
                 entry = new ManifestEntry { Kind = "file" };
@@ -142,6 +159,8 @@ public sealed class BackupEngine(FolderScanner scanner, ILogger<BackupEngine> lo
             entry.DeletedUtc = null;
             entry.Size = file.Size;
             entry.LastWriteUtc = file.LastWriteUtc;
+            var percent = scan.Files.Count == 0 ? 90 : 20 + (fileIndex + 1) * 70 / scan.Files.Count;
+            reportProgress?.Invoke(new RootSyncProgress(percent, $"Processing {fileIndex + 1:N0} of {scan.Files.Count:N0} file(s)"));
         }
 
         var now = DateTimeOffset.UtcNow;
@@ -153,9 +172,12 @@ public sealed class BackupEngine(FolderScanner scanner, ILogger<BackupEngine> lo
             logger.LogInformation("Marked deleted: {SourcePath}", Path.Combine(sourcePath, path));
         }
 
+        reportProgress?.Invoke(new RootSyncProgress(92, "Applying retention"));
         await ApplyRetentionAsync(manifest, settings.Retention.DeletedAndPreviousVersionDays, store, cancellationToken);
         manifest.UpdatedUtc = now;
+        reportProgress?.Invoke(new RootSyncProgress(97, "Saving backup manifest"));
         await store.PutJsonAsync(manifestName, manifest, cancellationToken);
+        reportProgress?.Invoke(new RootSyncProgress(100, "Source complete"));
 
         var activeFiles = manifest.Entries.Values.Where(entry => entry.Active && entry.Kind == "file").ToList();
         return new RootSyncResult(
@@ -249,5 +271,19 @@ public sealed class BackupEngine(FolderScanner scanner, ILogger<BackupEngine> lo
         }
     }
 
+    private static void ReportProgress(
+        IProgress<BackupSyncProgress>? progress,
+        string sourcePath,
+        int sourceIndex,
+        int sourceCount,
+        int sourcePercentComplete,
+        string phase) => progress?.Report(new BackupSyncProgress(
+            sourcePath,
+            sourceIndex,
+            sourceCount,
+            Math.Clamp(sourcePercentComplete, 0, 100),
+            phase));
+
     private sealed record RootSyncResult(BackupRootSummary Summary, int UploadedFiles, int NewlyDeleted);
+    private sealed record RootSyncProgress(int PercentComplete, string Phase);
 }

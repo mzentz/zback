@@ -15,6 +15,18 @@ public static class DashboardEndpoints
             return Results.Ok(new { configured = SettingsLoader.IsBackupConfigured(settings) });
         });
 
+        app.MapGet("/api/backup-status", (IBackupRunCoordinator backupRuns) => Results.Ok(backupRuns.GetStatus()));
+
+        app.MapPost("/api/backup-now", (IBackupRunCoordinator backupRuns) =>
+        {
+            if (!backupRuns.TryStartNow())
+            {
+                return Results.Conflict(new { started = false, status = backupRuns.GetStatus() });
+            }
+
+            return Results.Accepted("/api/backup-status", new { started = true, status = backupRuns.GetStatus() });
+        });
+
         app.MapGet("/", async (BackupInventory inventory, CancellationToken cancellationToken) =>
         {
             var settings = await SettingsLoader.LoadAsync(settingsPath, cancellationToken);
@@ -29,16 +41,18 @@ public static class DashboardEndpoints
                 .Select(root =>
                 {
                     snapshot.Statuses.TryGetValue(root.Id, out var status);
+                    snapshot.Roots.TryGetValue(root.Id, out var manifest);
+                    var deletedFiles = manifest?.Entries.Values.Count(entry => !entry.Active && entry.Kind == "file" && entry.DeletedUtc is not null) ?? 0;
                     var missing = status is null ? "Manifest unavailable" : status.SourceRootMissing
                         ? "Source root unavailable"
-                        : status.MissingPaths.Count == 0 ? "Available" : $"{status.MissingPaths.Count:N0} missing";
+                        : DescribeRootState(status.MissingPaths.Count, deletedFiles);
                     var state = status?.Paused == true ? "Paused" : "Active";
                     var action = status?.Paused == true
                         ? RootActionForm(root.Id, "resume", "Resume backups")
                         : RootActionForm(root.Id, "pause", "Pause backups");
                     return $"<tr><td><a href=\"/roots/{Uri.EscapeDataString(root.Id)}\">{Encode(root.SourcePath)}</a></td><td>{state}</td><td>{root.ActiveFileCount:N0}</td><td>{FormatBytes(root.ActiveFileBytes)}</td><td>{Encode(missing)}</td><td>{FormatDate(root.UpdatedUtc)}</td><td>{action}{RootActionForm(root.Id, "remove", "Remove")}</td></tr>";
                 }));
-            return Results.Content(Page("Backed-up folders", $"<h1>Backed-up folders</h1><p><a class=\"button\" href=\"/folders/add\">Add Backup Folder</a> <a class=\"button\" href=\"/folders/restore\">Restore Folder</a></p><table><thead><tr><th>Folder</th><th>Status</th><th>Files</th><th>Size</th><th>Local status</th><th>Last scan</th><th>Actions</th></tr></thead><tbody>{rows}</tbody></table>"), "text/html");
+            return Results.Content(Page("Backed-up folders", $"<h1>Backed-up folders</h1>{BackupNowControls()}<p><a class=\"button\" href=\"/folders/add\">Add Backup Folder</a> <a class=\"button\" href=\"/folders/restore\">Restore Folder</a></p><table><thead><tr><th>Folder</th><th>Status</th><th>Files</th><th>Size</th><th>Cloud / local state</th><th>Last scan</th><th>Actions</th></tr></thead><tbody>{rows}</tbody></table>"), "text/html");
         });
 
         app.MapGet("/settings", async (string? message, CancellationToken cancellationToken) =>
@@ -263,10 +277,14 @@ public static class DashboardEndpoints
             var notice = string.IsNullOrWhiteSpace(message) ? string.Empty : $"<p class=\"success\">{Encode(message)}</p>";
             var rootWarning = status.SourceRootMissing
                 ? "<p class=\"missing\">The configured source root is unavailable. Choose a replacement target before restoring.</p>"
-                : status.MissingPaths.Count == 0 ? string.Empty : $"<p class=\"missing\">{status.MissingPaths.Count:N0} local backup item(s) are missing.</p>";
+                : status.MissingPaths.Count == 0 ? string.Empty : $"<p class=\"pending\">{status.MissingPaths.Count:N0} local backup item(s) are absent. They will be marked deleted only after a successful complete backup scan.</p>";
             var containsRetainedDeletions = manifest.Entries.Values.Any(entry => !entry.Active && entry.DeletedUtc is not null);
+            var retainedDeletionCount = manifest.Entries.Values.Count(entry => !entry.Active && entry.Kind == "file" && entry.DeletedUtc is not null);
+            var retainedDeletionNotice = retainedDeletionCount == 0
+                ? string.Empty
+                : $"<p class=\"deleted\">{retainedDeletionCount:N0} file(s) were deleted from the source and are retained for restoration.</p>";
             var restoreAll = status.SourceRootMissing || status.MissingPaths.Count > 0 || containsRetainedDeletions
-                ? RestoreForm(rootId, normalizedPath, manifest.SourcePath, "Restore all missing content below this folder", containsRetainedDeletions)
+                ? RestoreForm(rootId, normalizedPath, manifest.SourcePath, RestoreAllLabel(status, containsRetainedDeletions), containsRetainedDeletions)
                 : string.Empty;
             var rows = string.Join(Environment.NewLine, GetChildren(manifest, status, normalizedPath).Select(item =>
             {
@@ -274,12 +292,13 @@ public static class DashboardEndpoints
                 var itemName = item.IsDirectory
                     ? $"<a href=\"/roots/{Uri.EscapeDataString(rootId)}?path={Uri.EscapeDataString(item.Path)}\">{name}</a>"
                     : name;
-                var localStatus = item.Missing ? "<span class=\"missing\">Missing</span>" : "Available";
-                var restore = item.Missing ? RestoreForm(rootId, item.Path, manifest.SourcePath, "Restore") : string.Empty;
-                return $"<tr><td>{itemName}</td><td>{(item.IsDirectory ? "Folder" : "File")}</td><td>{FormatBytes(item.Size)}</td><td>{FormatDate(item.BackupUtc)}</td><td>{localStatus}</td><td>{restore}</td></tr>";
+                var restore = item.CanRestore
+                    ? RestoreForm(rootId, item.Path, manifest.SourcePath, item.State is BrowserItemState.Deleted or BrowserItemState.ContainsDeletedContent ? "Restore deleted content" : "Restore", item.State is BrowserItemState.Deleted or BrowserItemState.ContainsDeletedContent)
+                    : string.Empty;
+                return $"<tr><td>{itemName}</td><td>{(item.IsDirectory ? "Folder" : "File")}</td><td>{FormatBytes(item.Size)}</td><td>{FormatDate(item.BackupUtc)}</td><td>{ItemStateMarkup(item)}</td><td>{restore}</td></tr>";
             }));
 
-            return Results.Content(Page(Encode(title), $"<p class=\"crumbs\">{breadcrumbs}</p><h1>{Encode(title)}</h1>{notice}{rootWarning}{restoreAll}<table><thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Last backed up</th><th>Local status</th><th>Action</th></tr></thead><tbody>{rows}</tbody></table>"), "text/html");
+            return Results.Content(Page(Encode(title), $"<p class=\"crumbs\">{breadcrumbs}</p><h1>{Encode(title)}</h1>{notice}{rootWarning}{retainedDeletionNotice}{restoreAll}<table><thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Last backed up</th><th>State</th><th>Action</th></tr></thead><tbody>{rows}</tbody></table>"), "text/html");
         });
 
         app.MapPost("/restore", async (HttpRequest request, BackupInventory inventory, BackupRestoreService restorer, CancellationToken cancellationToken) =>
@@ -340,17 +359,62 @@ public static class DashboardEndpoints
                     .Concat(group.Where(item => item.Value.Kind == "directory").Select(item => item.Value.LastWriteUtc))
                     .DefaultIfEmpty(DateTimeOffset.MinValue)
                     .Max();
+                var activeEntries = group.Where(item => item.Value.Active).ToList();
+                var deletedEntries = group.Where(item => !item.Value.Active && item.Value.DeletedUtc is not null).ToList();
+                var itemState = activeEntries.Count == 0 && deletedEntries.Count > 0
+                    ? BrowserItemState.Deleted
+                    : status.SourceRootMissing
+                        ? BrowserItemState.SourceUnavailable
+                        : activeEntries.Any(item => status.IsMissing(item.OriginalPath))
+                            ? BrowserItemState.PendingDeletion
+                            : deletedEntries.Count > 0
+                                ? BrowserItemState.ContainsDeletedContent
+                                : BrowserItemState.Available;
                 return new BrowserItem(
                     name,
                     path,
                     isDirectory,
                     files.Sum(file => file.Size),
                     backupUtc,
-                    group.Any(item => !item.Value.Active || status.IsMissing(item.OriginalPath)));
+                    itemState,
+                    deletedEntries.Select(item => item.Value.DeletedUtc).Max());
             })
             .OrderByDescending(item => item.IsDirectory)
             .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase);
     }
+
+    private static string DescribeRootState(int pendingDeletionCount, int retainedDeletionCount)
+    {
+        var states = new List<string>();
+        if (pendingDeletionCount > 0)
+        {
+            states.Add($"{pendingDeletionCount:N0} pending deletion");
+        }
+
+        if (retainedDeletionCount > 0)
+        {
+            states.Add($"{retainedDeletionCount:N0} deleted (retained)");
+        }
+
+        return states.Count == 0 ? "Available" : string.Join("; ", states);
+    }
+
+    private static string RestoreAllLabel(RootInventoryStatus status, bool containsRetainedDeletions) => status.SourceRootMissing
+        ? "Restore all content below this folder"
+        : status.MissingPaths.Count > 0
+            ? "Restore absent content below this folder"
+            : containsRetainedDeletions
+                ? "Restore deleted content below this folder"
+                : "Restore";
+
+    private static string ItemStateMarkup(BrowserItem item) => item.State switch
+    {
+        BrowserItemState.PendingDeletion => "<span class=\"pending\">Pending deletion confirmation</span>",
+        BrowserItemState.Deleted => $"<span class=\"deleted\">Deleted from source {FormatDate(item.DeletedUtc ?? DateTimeOffset.MinValue)}</span>",
+        BrowserItemState.ContainsDeletedContent => "<span class=\"deleted\">Contains retained deleted content</span>",
+        BrowserItemState.SourceUnavailable => "<span class=\"missing\">Source unavailable</span>",
+        _ => "Available",
+    };
 
     private static string RestoreForm(string rootId, string path, string sourcePath, string label, bool includeDeletedEntries = false) =>
         $"<form class=\"restore\" method=\"post\" action=\"/restore\"><input type=\"hidden\" name=\"rootId\" value=\"{Encode(rootId)}\"><input type=\"hidden\" name=\"path\" value=\"{Encode(path)}\"><input type=\"hidden\" name=\"includeDeletedEntries\" value=\"{includeDeletedEntries.ToString().ToLowerInvariant()}\"><input name=\"targetRoot\" value=\"{Encode(sourcePath)}\" aria-label=\"Restore target folder\"><button type=\"submit\">{Encode(label)}</button></form>";
@@ -362,6 +426,55 @@ public static class DashboardEndpoints
             : string.Empty;
         return $"<form class=\"inline\" method=\"post\" action=\"/roots/{Uri.EscapeDataString(rootId)}/{action}\"><button type=\"submit\"{confirmation}>{Encode(label)}</button></form>";
     }
+
+    private static string BackupNowControls() => """
+        <section class="backup-now">
+          <button id="backup-now" type="button">Backup now</button>
+          <span id="backup-now-status" role="status">Checking backup status…</span>
+          <progress id="backup-now-progress" max="100" value="0" hidden></progress>
+        </section>
+        <script>
+        (() => {
+          const button = document.getElementById('backup-now');
+          const statusText = document.getElementById('backup-now-status');
+          const progress = document.getElementById('backup-now-progress');
+          let timer;
+          const showStatus = status => {
+            const running = status.isRunning === true;
+            const percent = Math.max(0, Math.min(100, status.percentComplete || 0));
+            button.disabled = running;
+            progress.hidden = !running;
+            progress.value = percent;
+            const source = status.currentSource ? ` — ${status.currentSource}` : '';
+            const detail = status.error || status.message || status.state || 'Idle';
+            statusText.textContent = running ? `${percent}%: ${detail}${source}` : detail;
+            window.clearTimeout(timer);
+            if (running) timer = window.setTimeout(refresh, 1000);
+          };
+          const refresh = async () => {
+            try {
+              const response = await fetch('/api/backup-status', { cache: 'no-store' });
+              showStatus(await response.json());
+            } catch {
+              statusText.textContent = 'Backup status is unavailable.';
+            }
+          };
+          button.addEventListener('click', async () => {
+            button.disabled = true;
+            statusText.textContent = 'Starting backup…';
+            try {
+              const response = await fetch('/api/backup-now', { method: 'POST' });
+              const payload = await response.json();
+              showStatus(payload.status);
+            } catch {
+              button.disabled = false;
+              statusText.textContent = 'Could not start the backup.';
+            }
+          });
+          refresh();
+        })();
+        </script>
+        """;
 
     private static string FolderBrowser(string purpose, string? path, string? ids)
     {
@@ -446,7 +559,7 @@ public static class DashboardEndpoints
         .Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
         .Where(segment => segment != "." && segment != ".."));
 
-    private static string Page(string title, string body) => $"<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title} | ZBack</title><style>body{{font-family:system-ui,sans-serif;margin:2rem;color:#1f2937}}nav{{margin-bottom:2rem}}nav a{{margin-right:1rem}}table{{border-collapse:collapse;width:100%;max-width:1100px}}th,td{{padding:.65rem;text-align:left;border-bottom:1px solid #d1d5db;vertical-align:top}}th{{background:#f3f4f6}}.crumbs{{font-size:.9rem}}.missing{{color:#b91c1c;font-weight:650}}.success{{color:#166534;font-weight:650}}.restore{{display:flex;gap:.4rem;align-items:center}}.restore input{{min-width:12rem}}.inline{{display:inline-block;margin-right:.35rem}}.settings{{display:grid;gap:1rem;max-width:700px}}.settings label{{display:grid;gap:.35rem;font-weight:600}}.settings input,.settings textarea{{font:inherit;padding:.5rem}}.button,button{{display:inline-block;padding:.45rem .7rem}}.hint{{color:#4b5563}}</style></head><body><nav><a href=\"/\">Folders</a><a href=\"/folders/add\">Add Backup Folder</a><a href=\"/folders/restore\">Restore Folder</a><a href=\"/history\">Backup log</a><a href=\"/settings\">Settings</a></nav>{body}</body></html>";
+    private static string Page(string title, string body) => $"<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title} | ZBack</title><style>body{{font-family:system-ui,sans-serif;margin:2rem;color:#1f2937}}nav{{margin-bottom:2rem}}nav a{{margin-right:1rem}}table{{border-collapse:collapse;width:100%;max-width:1100px}}th,td{{padding:.65rem;text-align:left;border-bottom:1px solid #d1d5db;vertical-align:top}}th{{background:#f3f4f6}}.crumbs{{font-size:.9rem}}.missing{{color:#b91c1c;font-weight:650}}.pending{{color:#a16207;font-weight:650}}.deleted{{color:#6d28d9;font-weight:650}}.success{{color:#166534;font-weight:650}}.restore{{display:flex;gap:.4rem;align-items:center}}.restore input{{min-width:12rem}}.inline{{display:inline-block;margin-right:.35rem}}.settings{{display:grid;gap:1rem;max-width:700px}}.settings label{{display:grid;gap:.35rem;font-weight:600}}.settings input,.settings textarea{{font:inherit;padding:.5rem}}.button,button{{display:inline-block;padding:.45rem .7rem}}.hint{{color:#4b5563}}.backup-now{{display:flex;align-items:center;gap:.6rem;margin:.8rem 0 1.2rem}}.backup-now progress{{width:12rem}}</style></head><body><nav><a href=\"/\">Folders</a><a href=\"/folders/add\">Add Backup Folder</a><a href=\"/folders/restore\">Restore Folder</a><a href=\"/history\">Backup log</a><a href=\"/settings\">Settings</a></nav>{body}</body></html>";
     private static string Encode(string value) => WebUtility.HtmlEncode(value);
     private static string FormatDate(DateTimeOffset value) => value == DateTimeOffset.MinValue ? "-" : WebUtility.HtmlEncode(value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz"));
     private static string FormatBytes(long bytes)
@@ -463,5 +576,17 @@ public static class DashboardEndpoints
         return $"{value:0.##} {units[unit]}";
     }
 
-    private sealed record BrowserItem(string Name, string Path, bool IsDirectory, long Size, DateTimeOffset BackupUtc, bool Missing);
+    private sealed record BrowserItem(string Name, string Path, bool IsDirectory, long Size, DateTimeOffset BackupUtc, BrowserItemState State, DateTimeOffset? DeletedUtc)
+    {
+        public bool CanRestore => State is not BrowserItemState.Available;
+    }
+
+    private enum BrowserItemState
+    {
+        Available,
+        PendingDeletion,
+        Deleted,
+        ContainsDeletedContent,
+        SourceUnavailable,
+    }
 }
