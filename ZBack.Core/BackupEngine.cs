@@ -8,21 +8,50 @@ public sealed class BackupEngine(FolderScanner scanner, ILogger<BackupEngine> lo
 {
     public async Task<SyncSummary> SyncAsync(BackupSettings settings, CancellationToken cancellationToken)
     {
+        SettingsLoader.EnsureBackupConfigured(settings);
         var startedUtc = DateTimeOffset.UtcNow;
+        var machineName = Environment.MachineName;
+        var containerName = SettingsLoader.GetContainerName(settings.Storage);
         var store = new AzureBlobStore(
             SettingsLoader.GetConnectionString(settings.Storage),
-            settings.Storage.Container,
+            containerName,
             SettingsLoader.GetAccessTier(settings.Storage));
         await store.InitializeAsync(cancellationToken);
 
         var catalog = await store.GetJsonAsync<BackupCatalog>("manifests/catalog.json", cancellationToken) ?? new BackupCatalog();
+        RecordMachineIdentity(catalog, machineName, containerName);
+        var priorRoots = catalog.Roots.ToDictionary(root => root.Id, StringComparer.OrdinalIgnoreCase);
         var summaries = new List<BackupRootSummary>();
         var uploaded = 0;
         var deleted = 0;
 
         foreach (var source in settings.Sources)
         {
-            var result = await SyncRootAsync(source, settings, store, cancellationToken);
+            if (source.Paused)
+            {
+                var sourcePath = Path.GetFullPath(source.Path);
+                var rootId = Hashing.StableId(sourcePath);
+                if (priorRoots.TryGetValue(rootId, out var priorRoot))
+                {
+                    priorRoot.Paused = true;
+                    summaries.Add(priorRoot);
+                }
+                else
+                {
+                    summaries.Add(new BackupRootSummary
+                    {
+                        Id = rootId,
+                        SourcePath = sourcePath,
+                        Paused = true,
+                        UpdatedUtc = DateTimeOffset.UtcNow,
+                    });
+                }
+
+                logger.LogInformation("Backup is paused for {SourcePath}", sourcePath);
+                continue;
+            }
+
+            var result = await SyncRootAsync(source, settings, store, machineName, containerName, cancellationToken);
             summaries.Add(result.Summary);
             uploaded += result.UploadedFiles;
             deleted += result.NewlyDeleted;
@@ -38,13 +67,20 @@ public sealed class BackupEngine(FolderScanner scanner, ILogger<BackupEngine> lo
         return summary;
     }
 
-    private async Task<RootSyncResult> SyncRootAsync(SourceSettings source, BackupSettings settings, AzureBlobStore store, CancellationToken cancellationToken)
+    private async Task<RootSyncResult> SyncRootAsync(
+        SourceSettings source,
+        BackupSettings settings,
+        AzureBlobStore store,
+        string machineName,
+        string containerName,
+        CancellationToken cancellationToken)
     {
         var sourcePath = Path.GetFullPath(source.Path);
         var rootId = Hashing.StableId(sourcePath);
         var manifestName = $"manifests/roots/{rootId}.json";
         var manifest = await store.GetJsonAsync<RootManifest>(manifestName, cancellationToken) ?? new RootManifest { RootId = rootId, SourcePath = sourcePath };
         manifest.SourcePath = sourcePath;
+        RecordMachineIdentity(manifest, machineName, containerName);
         var scan = await scanner.ScanAsync(source, settings.GlobalExclude, cancellationToken);
         if (!scan.Completed)
         {
@@ -129,6 +165,7 @@ public sealed class BackupEngine(FolderScanner scanner, ILogger<BackupEngine> lo
                 SourcePath = sourcePath,
                 ActiveFileCount = activeFiles.Count,
                 ActiveFileBytes = activeFiles.Sum(file => file.Size),
+                Paused = false,
                 UpdatedUtc = manifest.UpdatedUtc,
             },
             uploaded,
@@ -188,6 +225,28 @@ public sealed class BackupEngine(FolderScanner scanner, ILogger<BackupEngine> lo
         }
 
         await store.PutJsonAsync("manifests/history.json", history, cancellationToken);
+    }
+
+    private static void RecordMachineIdentity(BackupCatalog catalog, string machineName, string containerName)
+    {
+        catalog.MachineName = machineName;
+        catalog.ContainerName = containerName;
+        AddMachineName(catalog.MachineNameHistory, machineName);
+    }
+
+    private static void RecordMachineIdentity(RootManifest manifest, string machineName, string containerName)
+    {
+        manifest.MachineName = machineName;
+        manifest.ContainerName = containerName;
+        AddMachineName(manifest.MachineNameHistory, machineName);
+    }
+
+    private static void AddMachineName(List<string> history, string machineName)
+    {
+        if (!history.Contains(machineName, StringComparer.OrdinalIgnoreCase))
+        {
+            history.Add(machineName);
+        }
     }
 
     private sealed record RootSyncResult(BackupRootSummary Summary, int UploadedFiles, int NewlyDeleted);

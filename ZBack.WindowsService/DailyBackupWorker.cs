@@ -13,8 +13,14 @@ public sealed class DailyBackupWorker(ILogger<DailyBackupWorker> logger, ILogger
         {
             try
             {
-                var settingsPath = Path.Combine(AppContext.BaseDirectory, "settings.yml");
+                var settingsPath = ZBackPaths.GetSettingsPath();
                 var settings = await SettingsLoader.LoadAsync(settingsPath, stoppingToken);
+                if (!SettingsLoader.IsBackupConfigured(settings))
+                {
+                    logger.LogInformation("Backup setup is incomplete; waiting for dashboard configuration");
+                    await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
+                    continue;
+                }
                 if (!firstRun || settings.Schedule.RunOnStartup)
                 {
                     await RunBackupAsync(settings, stoppingToken);

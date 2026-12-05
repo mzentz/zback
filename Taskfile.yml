@@ -10,3 +10,16 @@ tasks:
     desc: Stop the local ZBack and Azurite containers
     cmds:
       - docker compose down
+
+  windows-publish:
+    desc: Publish self-contained Windows service and tray artifacts
+    cmds:
+      - dotnet publish ./ZBack.WindowsService -c Release -r win-x64 --self-contained true -o ./artifacts/ZBack.WindowsService --disable-build-servers -m:1
+      - dotnet publish ./ZBack.Tray -c Release -r win-x64 --self-contained true -o ./artifacts/ZBack.Tray --disable-build-servers -m:1
+
+  windows-installer:
+    desc: Build the Windows installer with Inno Setup 6 after publishing the artifacts
+    deps: [windows-publish]
+    dir: "{{.TASKFILE_DIR}}"
+    cmds:
+      - 'cmd.exe /c "%CD%/build-installer.cmd"'

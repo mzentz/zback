@@ -1,0 +1,18 @@
+# Created by the ZBack Windows installer. Configure through the local dashboard.
+storage:
+  accessTier: Cold
+globalExclude:
+  - "*.tmp"
+  - "Thumbs.db"
+  - "desktop.ini"
+sources: []
+retention:
+  deletedAndPreviousVersionDays: 365
+  massDeletionThresholdPercent: 25
+  massDeletionMinimumFiles: 10
+schedule:
+  dailyTimeLocal: "02:00"
+web:
+  enabled: true
+  urls:
+    - "http://127.0.0.1:5080"

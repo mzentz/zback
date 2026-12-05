@@ -2,7 +2,7 @@ using ZBack.WindowsService;
 using ZBack.Core;
 using ZBack.Web;
 
-var settingsPath = Path.Combine(AppContext.BaseDirectory, "settings.yml");
+var settingsPath = ZBackPaths.GetSettingsPath();
 var startupSettings = await SettingsLoader.LoadAsync(settingsPath);
 var builder = WebApplication.CreateBuilder(args);
 if (startupSettings.Web.Enabled)

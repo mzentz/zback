@@ -9,9 +9,20 @@ public static class DashboardEndpoints
 {
     public static WebApplication MapZBackDashboard(this WebApplication app, string settingsPath)
     {
+        app.MapGet("/health", async (CancellationToken cancellationToken) =>
+        {
+            var settings = await SettingsLoader.LoadAsync(settingsPath, cancellationToken);
+            return Results.Ok(new { configured = SettingsLoader.IsBackupConfigured(settings) });
+        });
+
         app.MapGet("/", async (BackupInventory inventory, CancellationToken cancellationToken) =>
         {
             var settings = await SettingsLoader.LoadAsync(settingsPath, cancellationToken);
+            if (!SettingsLoader.IsBackupConfigured(settings))
+            {
+                return Results.Content(Page("Setup required", "<h1>Backup setup required</h1><p>Configure an Azure Storage connection and at least one source folder before backups can run.</p><p><a href=\"/settings\">Open setup</a></p>"), "text/html");
+            }
+
             var snapshot = await inventory.GetSnapshotAsync(settings, cancellationToken);
             var rows = string.Join(Environment.NewLine, snapshot.Catalog.Roots
                 .OrderBy(root => root.SourcePath, StringComparer.OrdinalIgnoreCase)
@@ -21,9 +32,217 @@ public static class DashboardEndpoints
                     var missing = status is null ? "Manifest unavailable" : status.SourceRootMissing
                         ? "Source root unavailable"
                         : status.MissingPaths.Count == 0 ? "Available" : $"{status.MissingPaths.Count:N0} missing";
-                    return $"<tr><td><a href=\"/roots/{Uri.EscapeDataString(root.Id)}\">{Encode(root.SourcePath)}</a></td><td>{root.ActiveFileCount:N0}</td><td>{FormatBytes(root.ActiveFileBytes)}</td><td>{Encode(missing)}</td><td>{FormatDate(root.UpdatedUtc)}</td></tr>";
+                    var state = status?.Paused == true ? "Paused" : "Active";
+                    var action = status?.Paused == true
+                        ? RootActionForm(root.Id, "resume", "Resume backups")
+                        : RootActionForm(root.Id, "pause", "Pause backups");
+                    return $"<tr><td><a href=\"/roots/{Uri.EscapeDataString(root.Id)}\">{Encode(root.SourcePath)}</a></td><td>{state}</td><td>{root.ActiveFileCount:N0}</td><td>{FormatBytes(root.ActiveFileBytes)}</td><td>{Encode(missing)}</td><td>{FormatDate(root.UpdatedUtc)}</td><td>{action}{RootActionForm(root.Id, "remove", "Remove")}</td></tr>";
                 }));
-            return Results.Content(Page("Backed-up folders", $"<h1>Backed-up folders</h1><table><thead><tr><th>Folder</th><th>Files</th><th>Size</th><th>Local status</th><th>Last scan</th></tr></thead><tbody>{rows}</tbody></table>"), "text/html");
+            return Results.Content(Page("Backed-up folders", $"<h1>Backed-up folders</h1><p><a class=\"button\" href=\"/folders/add\">Add Backup Folder</a> <a class=\"button\" href=\"/folders/restore\">Restore Folder</a></p><table><thead><tr><th>Folder</th><th>Status</th><th>Files</th><th>Size</th><th>Local status</th><th>Last scan</th><th>Actions</th></tr></thead><tbody>{rows}</tbody></table>"), "text/html");
+        });
+
+        app.MapGet("/settings", async (string? message, CancellationToken cancellationToken) =>
+        {
+            var settings = await SettingsLoader.LoadAsync(settingsPath, cancellationToken);
+            var sourcePaths = string.Join(Environment.NewLine, settings.Sources.Select(source => source.Path));
+            var notice = string.IsNullOrWhiteSpace(message) ? string.Empty : $"<p class=\"success\">{Encode(message)}</p>";
+            var configured = SettingsLoader.IsBackupConfigured(settings) ? "Configured" : "Setup required";
+            var connectionHint = string.IsNullOrWhiteSpace(settings.Storage.ConnectionString)
+                ? "No connection string is stored in this file."
+                : "A connection string is already stored. Leave the field blank to keep it.";
+            var body = $"<h1>Backup settings</h1>{notice}<p><strong>Status:</strong> {configured}</p><form class=\"settings\" method=\"post\" action=\"/settings\"><label>Azure Storage connection string<input type=\"password\" name=\"connectionString\" autocomplete=\"off\" placeholder=\"{Encode(connectionHint)}\"></label><label>Source folders (one per line)<textarea name=\"sourcePaths\" rows=\"8\">{Encode(sourcePaths)}</textarea></label><label>Daily backup time<input name=\"dailyTimeLocal\" value=\"{Encode(settings.Schedule.DailyTimeLocal)}\"></label><button type=\"submit\">Save settings</button></form><p class=\"hint\">The service checks this file again automatically. Sources default to recursive scanning.</p>";
+            return Results.Content(Page("Settings", body), "text/html");
+        });
+
+        app.MapPost("/settings", async (HttpRequest request, BackupInventory inventory, CancellationToken cancellationToken) =>
+        {
+            var existing = await SettingsLoader.LoadAsync(settingsPath, cancellationToken);
+            var form = await request.ReadFormAsync(cancellationToken);
+            var connectionString = form["connectionString"].ToString();
+            var sourcePaths = form["sourcePaths"].ToString()
+                .Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(path =>
+                {
+                    var prior = existing.Sources.FirstOrDefault(source => string.Equals(source.Path, path, StringComparison.OrdinalIgnoreCase));
+                    return new SourceSettings { Path = path, Recursive = prior?.Recursive ?? true, Paused = prior?.Paused ?? false, Exclude = prior?.Exclude ?? [] };
+                })
+                .ToList();
+            var dailyTime = form["dailyTimeLocal"].ToString();
+            var updated = new BackupSettings
+            {
+                Storage = new StorageSettings
+                {
+                    ConnectionString = string.IsNullOrWhiteSpace(connectionString) ? existing.Storage.ConnectionString : connectionString,
+                    ConnectionStringEnvironmentVariable = string.IsNullOrWhiteSpace(connectionString) ? existing.Storage.ConnectionStringEnvironmentVariable : null,
+                    AccessTier = existing.Storage.AccessTier,
+                },
+                GlobalExclude = existing.GlobalExclude,
+                Sources = sourcePaths,
+                Retention = existing.Retention,
+                Schedule = new ScheduleSettings
+                {
+                    DailyTimeLocal = string.IsNullOrWhiteSpace(dailyTime) ? existing.Schedule.DailyTimeLocal : dailyTime,
+                    RunOnStartup = existing.Schedule.RunOnStartup,
+                    RepeatSeconds = existing.Schedule.RepeatSeconds,
+                },
+                Web = existing.Web,
+            };
+            await SettingsLoader.SaveAsync(settingsPath, updated, cancellationToken);
+            if (SettingsLoader.IsBackupConfigured(updated))
+            {
+                try
+                {
+                    await inventory.RefreshAsync(updated, cancellationToken);
+                }
+                catch
+                {
+                    // The worker will log connection failures and retry after settings are corrected.
+                }
+            }
+
+            return Results.Redirect("/settings?message=Settings%20saved.");
+        });
+
+        app.MapGet("/folders/add", (string? path) => Results.Content(Page("Add Backup Folder", FolderBrowser("add", path, null)), "text/html"));
+
+        app.MapPost("/folders/add", async (HttpRequest request, CancellationToken cancellationToken) =>
+        {
+            var form = await request.ReadFormAsync(cancellationToken);
+            var folderPath = form["folderPath"].ToString();
+            if (!Directory.Exists(folderPath))
+            {
+                return Results.BadRequest("Select an existing folder.");
+            }
+
+            var settings = await SettingsLoader.LoadAsync(settingsPath, cancellationToken);
+            var fullPath = Path.GetFullPath(folderPath);
+            if (settings.Sources.Any(source => string.Equals(Path.GetFullPath(source.Path), fullPath, PathComparison)))
+            {
+                return Results.BadRequest("This folder is already configured for backup.");
+            }
+
+            settings.Sources.Add(new SourceSettings { Path = fullPath, Recursive = true });
+            await SettingsLoader.SaveAsync(settingsPath, settings, cancellationToken);
+            return Results.Redirect("/?message=Backup%20folder%20added.");
+        });
+
+        app.MapPost("/roots/{rootId}/{action}", async (string rootId, string action, BackupInventory inventory, CancellationToken cancellationToken) =>
+        {
+            if (action is not ("pause" or "resume" or "remove"))
+            {
+                return Results.BadRequest("Unknown root action.");
+            }
+
+            var settings = await SettingsLoader.LoadAsync(settingsPath, cancellationToken);
+            var source = settings.Sources.FirstOrDefault(item => string.Equals(Hashing.StableId(Path.GetFullPath(item.Path)), rootId, StringComparison.OrdinalIgnoreCase));
+            if (source is null)
+            {
+                return Results.NotFound();
+            }
+
+            if (action == "remove")
+            {
+                settings.Sources.Remove(source);
+            }
+            else
+            {
+                var updated = new SourceSettings { Path = source.Path, Recursive = source.Recursive, Exclude = source.Exclude, Paused = action == "pause" };
+                settings.Sources[settings.Sources.IndexOf(source)] = updated;
+            }
+
+            await SettingsLoader.SaveAsync(settingsPath, settings, cancellationToken);
+            if (SettingsLoader.IsBackupConfigured(settings))
+            {
+                try { await inventory.RefreshAsync(settings, cancellationToken); } catch { }
+            }
+
+            return Results.Redirect("/");
+        });
+
+        app.MapGet("/folders/restore", async (string? ids, string? targetRoot, string? message, CancellationToken cancellationToken) =>
+        {
+            var settings = await SettingsLoader.LoadAsync(settingsPath, cancellationToken);
+            if (!SettingsLoader.IsBackupConfigured(settings))
+            {
+                return Results.Content(Page("Restore Folder", "<h1>Restore Folder</h1><p>Configure Azure Storage before restoring.</p>"), "text/html");
+            }
+
+            var configuredIds = settings.Sources.Select(source => Hashing.StableId(Path.GetFullPath(source.Path))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var allRoots = await new BackupManifestReader().GetAllRootsAsync(settings, cancellationToken);
+            var selectedIds = ParseIds(ids);
+            var notice = string.IsNullOrWhiteSpace(message) ? string.Empty : $"<p class=\"success\">{Encode(message)}</p>";
+            if (selectedIds.Count == 0)
+            {
+                var options = string.Join(Environment.NewLine, allRoots.Where(root => !configuredIds.Contains(root.RootId)).Select(root =>
+                    $"<label><input type=\"checkbox\" name=\"rootIds\" value=\"{Encode(root.RootId)}\"> {Encode(root.SourcePath)} <span class=\"hint\">({Encode(root.MachineName)})</span></label>"));
+                var body = $"<h1>Restore Folder</h1>{notice}<p>Select one or more stored roots that are not currently configured for backup on this computer.</p><form class=\"settings\" method=\"post\" action=\"/folders/choose-restore-target\">{options}<button type=\"submit\">Choose restore target</button></form>";
+                return Results.Content(Page("Restore Folder", body), "text/html");
+            }
+
+            var selectedRoots = allRoots.Where(root => selectedIds.Contains(root.RootId)).ToList();
+            if (string.IsNullOrWhiteSpace(targetRoot))
+            {
+                var idsValue = Uri.EscapeDataString(string.Join(",", selectedIds));
+                return Results.Content(Page("Choose restore target", $"<h1>Choose restore target</h1><p>{selectedRoots.Count} root(s) selected. Choose a new local folder. Each selected root will be restored into its own subfolder.</p><p><a class=\"button\" href=\"/folders/browse?purpose=restore&ids={idsValue}\">Browse folders</a></p>"), "text/html");
+            }
+
+            var list = string.Join("", selectedRoots.Select(root => $"<li>{Encode(root.SourcePath)}</li>"));
+            var confirmationBody = $"<h1>Confirm restore</h1><p>Selected roots will restore beneath <strong>{Encode(targetRoot)}</strong>.</p><ul>{list}</ul><form method=\"post\" action=\"/folders/restore-selected\"><input type=\"hidden\" name=\"ids\" value=\"{Encode(string.Join(",", selectedIds))}\"><input type=\"hidden\" name=\"targetRoot\" value=\"{Encode(targetRoot)}\"><button type=\"submit\">Restore selected folders</button></form>";
+            return Results.Content(Page("Confirm restore", confirmationBody), "text/html");
+        });
+
+        app.MapPost("/folders/choose-restore-target", async (HttpRequest request, CancellationToken cancellationToken) =>
+        {
+            var form = await request.ReadFormAsync(cancellationToken);
+            var ids = string.Join(",", form["rootIds"].ToArray());
+            if (string.IsNullOrWhiteSpace(ids))
+            {
+                return Results.BadRequest("Select at least one stored root.");
+            }
+
+            return Results.Redirect($"/folders/browse?purpose=restore&ids={Uri.EscapeDataString(ids)}");
+        });
+
+        app.MapGet("/folders/browse", (string? purpose, string? ids, string? path) =>
+        {
+            if (purpose == "restore" && !string.IsNullOrWhiteSpace(ids))
+            {
+                return Results.Content(Page("Choose restore target", FolderBrowser("restore", path, ids)), "text/html");
+            }
+
+            return Results.NotFound();
+        });
+
+        app.MapPost("/folders/restore-selected", async (HttpRequest request, BackupRestoreService restorer, CancellationToken cancellationToken) =>
+        {
+            var form = await request.ReadFormAsync(cancellationToken);
+            var targetRoot = form["targetRoot"].ToString();
+            var selectedIds = ParseIds(form["ids"].ToString());
+            if (!Directory.Exists(targetRoot) || selectedIds.Count == 0)
+            {
+                return Results.BadRequest("Select stored roots and an existing restore target.");
+            }
+
+            var settings = await SettingsLoader.LoadAsync(settingsPath, cancellationToken);
+            var fullTarget = Path.GetFullPath(targetRoot);
+            if (settings.Sources.Any(source => string.Equals(Path.GetFullPath(source.Path), fullTarget, PathComparison)))
+            {
+                return Results.BadRequest("The restore target cannot be an existing backup root.");
+            }
+
+            var manifests = await new BackupManifestReader().GetAllRootsAsync(settings, cancellationToken);
+            var selectedRoots = manifests.Where(root => selectedIds.Contains(root.RootId)).ToList();
+            var restored = 0;
+            var skipped = 0;
+            foreach (var manifest in selectedRoots)
+            {
+                var folderName = RestoreFolderName(manifest);
+                var result = await restorer.RestoreAsync(settings, manifest, null, Path.Combine(fullTarget, folderName), false, cancellationToken);
+                restored += result.RestoredFiles;
+                skipped += result.SkippedExistingFiles;
+            }
+
+            return Results.Redirect($"/folders/restore?message={Uri.EscapeDataString($"Restored {restored} file(s); skipped {skipped} existing file(s).")}");
         });
 
         app.MapGet("/roots/{rootId}", async (string rootId, string? path, string? message, BackupInventory inventory, CancellationToken cancellationToken) =>
@@ -37,7 +256,7 @@ public static class DashboardEndpoints
 
             var status = snapshot.Statuses.TryGetValue(rootId, out var rootStatus)
                 ? rootStatus
-                : new RootInventoryStatus(true, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                : new RootInventoryStatus(true, new HashSet<string>(StringComparer.OrdinalIgnoreCase), false);
             var normalizedPath = NormalizePath(path);
             var title = string.IsNullOrEmpty(normalizedPath) ? manifest.SourcePath : $"{manifest.SourcePath}/{normalizedPath}";
             var breadcrumbs = Breadcrumbs(rootId, normalizedPath, manifest.SourcePath);
@@ -136,6 +355,79 @@ public static class DashboardEndpoints
     private static string RestoreForm(string rootId, string path, string sourcePath, string label, bool includeDeletedEntries = false) =>
         $"<form class=\"restore\" method=\"post\" action=\"/restore\"><input type=\"hidden\" name=\"rootId\" value=\"{Encode(rootId)}\"><input type=\"hidden\" name=\"path\" value=\"{Encode(path)}\"><input type=\"hidden\" name=\"includeDeletedEntries\" value=\"{includeDeletedEntries.ToString().ToLowerInvariant()}\"><input name=\"targetRoot\" value=\"{Encode(sourcePath)}\" aria-label=\"Restore target folder\"><button type=\"submit\">{Encode(label)}</button></form>";
 
+    private static string RootActionForm(string rootId, string action, string label)
+    {
+        var confirmation = action == "remove"
+            ? " onclick=\"return confirm('Remove this folder from backup? Its retained cloud data will remain available for restoration.');\""
+            : string.Empty;
+        return $"<form class=\"inline\" method=\"post\" action=\"/roots/{Uri.EscapeDataString(rootId)}/{action}\"><button type=\"submit\"{confirmation}>{Encode(label)}</button></form>";
+    }
+
+    private static string FolderBrowser(string purpose, string? path, string? ids)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            var drives = OperatingSystem.IsWindows()
+                ? DriveInfo.GetDrives().Where(drive => drive.IsReady).Select(drive => drive.RootDirectory.FullName)
+                : [Path.GetPathRoot(Environment.CurrentDirectory) ?? "/"];
+            var links = string.Join("", drives.Select(drive => $"<li><a href=\"/folders/browse?purpose={purpose}&ids={Uri.EscapeDataString(ids ?? string.Empty)}&path={Uri.EscapeDataString(drive)}\">{Encode(drive)}</a></li>"));
+            if (purpose == "add")
+            {
+                links = string.Join("", drives.Select(drive => $"<li><a href=\"/folders/add?path={Uri.EscapeDataString(drive)}\">{Encode(drive)}</a></li>"));
+            }
+
+            return $"<h1>{(purpose == "add" ? "Add Backup Folder" : "Choose restore target")}</h1><p>Select a drive to browse.</p><ul>{links}</ul>";
+        }
+
+        if (!Directory.Exists(path))
+        {
+            return "<h1>Folder unavailable</h1><p>The selected folder is unavailable to the service account.</p>";
+        }
+
+        var fullPath = Path.GetFullPath(path);
+        var parent = Directory.GetParent(fullPath)?.FullName;
+        var parentLink = string.IsNullOrWhiteSpace(parent) ? string.Empty : purpose == "add"
+            ? $"<a href=\"/folders/add?path={Uri.EscapeDataString(parent)}\">Up one folder</a>"
+            : $"<a href=\"/folders/browse?purpose=restore&ids={Uri.EscapeDataString(ids ?? string.Empty)}&path={Uri.EscapeDataString(parent)}\">Up one folder</a>";
+        string directories;
+        try
+        {
+            directories = string.Join("", Directory.EnumerateDirectories(fullPath)
+                .OrderBy(directory => directory, PathComparer)
+                .Select(directory => purpose == "add"
+                    ? $"<li><a href=\"/folders/add?path={Uri.EscapeDataString(directory)}\">{Encode(Path.GetFileName(directory))}</a></li>"
+                    : $"<li><a href=\"/folders/browse?purpose=restore&ids={Uri.EscapeDataString(ids ?? string.Empty)}&path={Uri.EscapeDataString(directory)}\">{Encode(Path.GetFileName(directory))}</a></li>"));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            directories = "<li>Access denied.</li>";
+        }
+        catch (IOException)
+        {
+            directories = "<li>Folder could not be read.</li>";
+        }
+
+        var select = purpose == "add"
+            ? $"<form method=\"post\" action=\"/folders/add\"><input type=\"hidden\" name=\"folderPath\" value=\"{Encode(fullPath)}\"><button type=\"submit\">Use this folder for backup</button></form>"
+            : $"<p><a class=\"button\" href=\"/folders/restore?ids={Uri.EscapeDataString(ids ?? string.Empty)}&targetRoot={Uri.EscapeDataString(fullPath)}\">Use this as restore target</a></p>";
+        return $"<h1>{(purpose == "add" ? "Add Backup Folder" : "Choose restore target")}</h1><p><strong>{Encode(fullPath)}</strong></p><p>{parentLink}</p>{select}<h2>Subfolders</h2><ul>{directories}</ul>";
+    }
+
+    private static HashSet<string> ParseIds(string? value) => (value ?? string.Empty)
+        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static string RestoreFolderName(RootManifest manifest)
+    {
+        var name = manifest.SourcePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar, '\\', '/')
+            .Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries)
+            .LastOrDefault();
+        return string.IsNullOrWhiteSpace(name) ? manifest.RootId : $"{name}-{manifest.RootId[..8]}";
+    }
+
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+    private static readonly IComparer<string> PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     private static string Breadcrumbs(string rootId, string path, string rootPath)
     {
         var parts = new List<string> { $"<a href=\"/roots/{Uri.EscapeDataString(rootId)}\">{Encode(rootPath)}</a>" };
@@ -154,7 +446,7 @@ public static class DashboardEndpoints
         .Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
         .Where(segment => segment != "." && segment != ".."));
 
-    private static string Page(string title, string body) => $"<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title} | ZBack</title><style>body{{font-family:system-ui,sans-serif;margin:2rem;color:#1f2937}}nav{{margin-bottom:2rem}}nav a{{margin-right:1rem}}table{{border-collapse:collapse;width:100%;max-width:1100px}}th,td{{padding:.65rem;text-align:left;border-bottom:1px solid #d1d5db;vertical-align:top}}th{{background:#f3f4f6}}.crumbs{{font-size:.9rem}}.missing{{color:#b91c1c;font-weight:650}}.success{{color:#166534;font-weight:650}}.restore{{display:flex;gap:.4rem;align-items:center}}.restore input{{min-width:12rem}}</style></head><body><nav><a href=\"/\">Folders</a><a href=\"/history\">Backup log</a></nav>{body}</body></html>";
+    private static string Page(string title, string body) => $"<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title} | ZBack</title><style>body{{font-family:system-ui,sans-serif;margin:2rem;color:#1f2937}}nav{{margin-bottom:2rem}}nav a{{margin-right:1rem}}table{{border-collapse:collapse;width:100%;max-width:1100px}}th,td{{padding:.65rem;text-align:left;border-bottom:1px solid #d1d5db;vertical-align:top}}th{{background:#f3f4f6}}.crumbs{{font-size:.9rem}}.missing{{color:#b91c1c;font-weight:650}}.success{{color:#166534;font-weight:650}}.restore{{display:flex;gap:.4rem;align-items:center}}.restore input{{min-width:12rem}}.inline{{display:inline-block;margin-right:.35rem}}.settings{{display:grid;gap:1rem;max-width:700px}}.settings label{{display:grid;gap:.35rem;font-weight:600}}.settings input,.settings textarea{{font:inherit;padding:.5rem}}.button,button{{display:inline-block;padding:.45rem .7rem}}.hint{{color:#4b5563}}</style></head><body><nav><a href=\"/\">Folders</a><a href=\"/folders/add\">Add Backup Folder</a><a href=\"/folders/restore\">Restore Folder</a><a href=\"/history\">Backup log</a><a href=\"/settings\">Settings</a></nav>{body}</body></html>";
     private static string Encode(string value) => WebUtility.HtmlEncode(value);
     private static string FormatDate(DateTimeOffset value) => value == DateTimeOffset.MinValue ? "-" : WebUtility.HtmlEncode(value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz"));
     private static string FormatBytes(long bytes)

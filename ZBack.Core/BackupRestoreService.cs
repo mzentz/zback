@@ -19,7 +19,7 @@ public sealed class BackupRestoreService
         var target = Path.GetFullPath(targetRoot);
         var store = new AzureBlobStore(
             SettingsLoader.GetConnectionString(settings.Storage),
-            settings.Storage.Container,
+            SettingsLoader.GetContainerName(settings.Storage),
             SettingsLoader.GetAccessTier(settings.Storage));
 
         var selectedEntries = manifest.Entries

@@ -6,7 +6,7 @@ ZBack is a small, daily family-file backup application for Azure Blob Storage's 
 
 - `settings.yml` declares source folders, recursive scanning, and global or per-source file wildcard exclusions.
 - Every source is scanned and hashed with SHA-256. Reparse-point directories are skipped to prevent traversal loops.
-- `manifests/catalog.json` is the master source list; `manifests/roots/<id>.json` is the source-level file and folder list. Both are JSON and are stored in the same Cold-tier container.
+- Each machine has its own Blob container, derived from that machine's name. Within that container, `manifests/catalog.json` is the master source list and `manifests/roots/<id>.json` is the source-level file and folder list. Both record the current computer name, derived container name, and every computer name previously observed for that backup.
 - File blobs are immutable and checksum-addressed. A modification uploads a fresh blob and appends a version in that file's manifest entry.
 - Deleted files and prior file versions remain for 365 days by default. A later successful scan prunes expired content.
 - If a completed scan would delete at least 25% of a source's active files *and* at least 10 files, it stops before writing anything. Adjust `retention.massDeletionThresholdPercent` and `retention.massDeletionMinimumFiles` only after reviewing the cause.
@@ -15,9 +15,9 @@ Cold is an online access tier, so the app can read its manifests each day. It do
 
 ## Configure
 
-1. Edit the shipped `settings.yml` (or place a customized copy beside the executable), especially its source paths and container name.
+1. Edit the shipped `settings.yml` (or place a customized copy beside the executable), especially its source paths.
 2. Set a machine-level environment variable for the account connection string (the sample uses `ZBACK_STORAGE_CONNECTION_STRING`). The service account must be able to read that variable. A direct `storage.connectionString` is supported but should not be committed.
-3. Choose a lowercase Azure Blob container name in `storage.container`.
+3. The service derives its Blob container name from the current computer name. It lowercases the value, replaces unsupported characters with dashes, and truncates long values with a stable suffix to satisfy Azure's 3-63 character container-name rules.
 
 Wildcards match either the normalized path relative to a source (`Camera/preview.tmp`) or just the file name (`preview.tmp`). They exclude files, not directories.
 
@@ -40,6 +40,18 @@ sc.exe start ZBack
 
 The service evaluates `schedule.dailyTimeLocal` after startup and runs once at that local time each day. Its operational messages are available through the Windows Event Log.
 
+## Windows installer
+
+The installer installs a self-contained Windows Service, creates an unconfigured runtime settings file at `C:\ProgramData\ZBack\settings.yml`, and adds the ZBack notification-area tray app to the installing user's Startup folder. The tray icon opens the dashboard and reports whether the local service is reachable.
+
+Install Inno Setup 6, then create the distributable installer:
+
+    task windows-installer
+
+The output is `artifacts/installer/ZBack-Setup.exe`. Its uninstaller stops and removes the Windows Service and application files, but deliberately preserves the ProgramData settings file so an uninstall cannot erase the Azure connection configuration or backup setup.
+
+After installation, open the tray icon and choose **Open ZBack dashboard**. Use **Settings** to save the Azure Storage connection string and one or more source folders; until then, the service stays running but does not scan or write backups.
+
 ## Dashboard
 
 The service downloads the catalog and every root manifest before its backup worker starts. The local-only dashboard at the first URL in `web.urls` (by default, http://127.0.0.1:5080) compares that inventory to the configured source roots. It lists backed-up roots and their active sizes, supports folder-by-folder navigation, flags unavailable roots and missing files/folders, and includes a backup-history tab. Successful backup runs are retained in manifests/history.json, newest first.
@@ -56,7 +68,7 @@ Run task dev-up to start an Azurite Blob Storage emulator and the same long-runn
     docker compose logs --follow zback
     task dev-down
 
-The development settings use Azurite's well-known local-only credentials and the Hot tier because Azurite is a Blob emulator, not a storage-cost/tier emulator. Production settings.yml continues to use the Cold tier. The emulator's Blob endpoint is also exposed at http://localhost:10010.
+The development settings use Azurite's well-known local-only credentials and the Hot tier because Azurite is a Blob emulator, not a storage-cost/tier emulator. Production settings.yml continues to use the Cold tier. The emulator's Blob endpoint is also exposed at http://localhost:10010. Docker assigns the ZBack container the hostname zback-dev, so its development Blob container is predictably named zback-dev.
 
 The Docker dashboard is available at http://localhost:5189.
 

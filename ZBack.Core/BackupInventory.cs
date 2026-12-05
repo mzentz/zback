@@ -45,24 +45,25 @@ public sealed class BackupInventory
     {
         var catalog = _catalog ?? new BackupCatalog();
         var roots = new Dictionary<string, RootManifest>(_roots, StringComparer.OrdinalIgnoreCase);
-        var configuredPaths = settings.Sources.ToDictionary(
+        var configuredSources = settings.Sources.ToDictionary(
             source => Hashing.StableId(Path.GetFullPath(source.Path)),
-            source => Path.GetFullPath(source.Path),
+            source => source,
             StringComparer.OrdinalIgnoreCase);
         var statuses = new Dictionary<string, RootInventoryStatus>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var root in catalog.Roots)
+        var visibleRoots = catalog.Roots.Where(root => configuredSources.ContainsKey(root.Id)).ToList();
+        foreach (var root in visibleRoots)
         {
             if (!roots.TryGetValue(root.Id, out var manifest))
             {
-                statuses[root.Id] = new RootInventoryStatus(true, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                statuses[root.Id] = new RootInventoryStatus(true, new HashSet<string>(StringComparer.OrdinalIgnoreCase), configuredSources[root.Id].Paused);
                 continue;
             }
 
-            var sourcePath = configuredPaths.TryGetValue(root.Id, out var configuredPath) ? configuredPath : manifest.SourcePath;
+            var sourcePath = configuredSources.TryGetValue(root.Id, out var configuredSource) ? Path.GetFullPath(configuredSource.Path) : manifest.SourcePath;
             if (!Directory.Exists(sourcePath))
             {
-                statuses[root.Id] = new RootInventoryStatus(true, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                statuses[root.Id] = new RootInventoryStatus(true, new HashSet<string>(StringComparer.OrdinalIgnoreCase), configuredSource?.Paused ?? false);
                 continue;
             }
 
@@ -77,10 +78,18 @@ public sealed class BackupInventory
                 }
             }
 
-            statuses[root.Id] = new RootInventoryStatus(false, missing);
+            statuses[root.Id] = new RootInventoryStatus(false, missing, configuredSource?.Paused ?? false);
         }
 
-        return new BackupInventorySnapshot(catalog, roots, statuses);
+        var visibleCatalog = new BackupCatalog
+        {
+            MachineName = catalog.MachineName,
+            ContainerName = catalog.ContainerName,
+            UpdatedUtc = catalog.UpdatedUtc,
+        };
+        visibleCatalog.MachineNameHistory.AddRange(catalog.MachineNameHistory);
+        visibleCatalog.Roots.AddRange(visibleRoots);
+        return new BackupInventorySnapshot(visibleCatalog, roots, statuses);
     }
 
     internal static string GetLocalPath(string rootPath, string relativePath)
@@ -102,7 +111,7 @@ public sealed record BackupInventorySnapshot(
     IReadOnlyDictionary<string, RootManifest> Roots,
     IReadOnlyDictionary<string, RootInventoryStatus> Statuses);
 
-public sealed record RootInventoryStatus(bool SourceRootMissing, IReadOnlySet<string> MissingPaths)
+public sealed record RootInventoryStatus(bool SourceRootMissing, IReadOnlySet<string> MissingPaths, bool Paused)
 {
     public bool IsMissing(string path) => SourceRootMissing || MissingPaths.Contains(path);
     public int MissingCount(RootManifest manifest) => SourceRootMissing

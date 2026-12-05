@@ -8,10 +8,15 @@ public sealed class ManifestStartupLoader(ILogger<ManifestStartupLoader> logger,
 {
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        var settingsPath = Path.Combine(AppContext.BaseDirectory, "settings.yml");
+        var settingsPath = ZBackPaths.GetSettingsPath();
         try
         {
             var settings = await SettingsLoader.LoadAsync(settingsPath, cancellationToken);
+            if (!SettingsLoader.IsBackupConfigured(settings))
+            {
+                logger.LogInformation("Backup setup is incomplete; skipping startup manifest download");
+                return;
+            }
             await inventory.RefreshAsync(settings, cancellationToken);
             logger.LogInformation("Downloaded backup catalog and root manifests before starting the backup worker");
         }

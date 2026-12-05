@@ -3,6 +3,9 @@ namespace ZBack.Core;
 public sealed class BackupCatalog
 {
     public int FormatVersion { get; init; } = 1;
+    public string MachineName { get; set; } = string.Empty;
+    public string ContainerName { get; set; } = string.Empty;
+    public List<string> MachineNameHistory { get; init; } = [];
     public DateTimeOffset UpdatedUtc { get; set; } = DateTimeOffset.UtcNow;
     public List<BackupRootSummary> Roots { get; init; } = [];
 }
@@ -13,6 +16,7 @@ public sealed class BackupRootSummary
     public string SourcePath { get; set; } = string.Empty;
     public long ActiveFileBytes { get; set; }
     public int ActiveFileCount { get; set; }
+    public bool Paused { get; set; }
     public DateTimeOffset UpdatedUtc { get; set; }
 }
 
@@ -21,6 +25,9 @@ public sealed class RootManifest
     public int FormatVersion { get; init; } = 1;
     public string RootId { get; init; } = string.Empty;
     public string SourcePath { get; set; } = string.Empty;
+    public string MachineName { get; set; } = string.Empty;
+    public string ContainerName { get; set; } = string.Empty;
+    public List<string> MachineNameHistory { get; init; } = [];
     public DateTimeOffset UpdatedUtc { get; set; } = DateTimeOffset.UtcNow;
     public Dictionary<string, ManifestEntry> Entries { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 }

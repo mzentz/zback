@@ -60,4 +60,15 @@ public sealed class AzureBlobStore
 
     public async Task DownloadToAsync(string blobName, Stream destination, CancellationToken cancellationToken) =>
         await _container.GetBlobClient(blobName).DownloadToAsync(destination, cancellationToken);
+
+    public async Task<IReadOnlyList<string>> ListBlobNamesAsync(string prefix, CancellationToken cancellationToken)
+    {
+        var names = new List<string>();
+        await foreach (var blob in _container.GetBlobsAsync(prefix: prefix, cancellationToken: cancellationToken))
+        {
+            names.Add(blob.Name);
+        }
+
+        return names;
+    }
 }

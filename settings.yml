@@ -2,7 +2,6 @@
 # Alternatively set storage.connectionString here, but never commit that secret.
 storage:
   connectionStringEnvironmentVariable: ZBACK_STORAGE_CONNECTION_STRING
-  container: family-backup
   accessTier: Cold
 globalExclude:
   - "*.tmp"

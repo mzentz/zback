@@ -20,8 +20,24 @@ public sealed class BackupManifestReader
         return await store.GetJsonAsync<BackupHistory>("manifests/history.json", cancellationToken) ?? new BackupHistory();
     }
 
+    public async Task<IReadOnlyList<RootManifest>> GetAllRootsAsync(BackupSettings settings, CancellationToken cancellationToken)
+    {
+        var store = CreateStore(settings);
+        var manifests = new List<RootManifest>();
+        foreach (var blobName in await store.ListBlobNamesAsync("manifests/roots/", cancellationToken))
+        {
+            var manifest = await store.GetJsonAsync<RootManifest>(blobName, cancellationToken);
+            if (manifest is not null)
+            {
+                manifests.Add(manifest);
+            }
+        }
+
+        return manifests.OrderBy(manifest => manifest.SourcePath, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
     private static AzureBlobStore CreateStore(BackupSettings settings) => new(
         SettingsLoader.GetConnectionString(settings.Storage),
-        settings.Storage.Container,
+        SettingsLoader.GetContainerName(settings.Storage),
         SettingsLoader.GetAccessTier(settings.Storage));
 }
